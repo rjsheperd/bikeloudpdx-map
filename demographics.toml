@@ -1,0 +1,104 @@
+# Demographics proxy configuration
+# Layers reference ACS 5-Year variable codes.
+# Formula uses v0, v1, ... matching the order of vars.
+# Type controls how the frontend formats values:
+#   "count"   → integer with commas (default)
+#   "rate"    → percentage (0–1 → 0%–100%)
+#   "currency"→ dollar amount
+#   "decimal" → one decimal place
+
+[geography]
+state = "41"
+counties = ["005", "051", "067"]  # Clackamas, Multnomah, Washington
+
+[acs]
+year = 2023
+dataset = "acs5"
+
+[cache]
+layers_ttl_days = 30
+geometry_ttl_days = 90
+
+# ---------------------------------------------------------------------------
+# Layer definitions
+# ---------------------------------------------------------------------------
+
+[layers."Total Population"]
+vars = ["B01001_001E"]
+formula = "v0"
+type = "count"
+
+[layers."Median Household Income"]
+vars = ["B19013_001E"]
+formula = "v0"
+type = "currency"
+
+[layers."Poverty Rate"]
+vars = ["B17001_002E", "B17001_001E"]
+formula = "v0 / v1"
+type = "rate"
+
+[layers."Bicycle Commuters"]
+vars = ["B08301_018E"]
+formula = "v0"
+type = "count"
+
+[layers."Bicycle Commute Share"]
+vars = ["B08301_018E", "B08301_001E"]
+formula = "v0 / v1"
+type = "rate"
+
+[layers."Drove Alone"]
+vars = ["B08301_003E"]
+formula = "v0"
+type = "count"
+
+[layers."Drove Alone Share"]
+vars = ["B08301_003E", "B08301_001E"]
+formula = "v0 / v1"
+type = "rate"
+
+[layers."Public Transit Commuters"]
+vars = ["B08301_010E"]
+formula = "v0"
+type = "count"
+
+[layers."Public Transit Share"]
+vars = ["B08301_010E", "B08301_001E"]
+formula = "v0 / v1"
+type = "rate"
+
+[layers."Walked to Work"]
+vars = ["B08301_019E"]
+formula = "v0"
+type = "count"
+
+[layers."No Vehicle Available"]
+vars = ["B25044_003E", "B25044_010E"]
+formula = "v0 + v1"
+type = "count"
+
+[layers."Median Age"]
+vars = ["B01002_001E"]
+formula = "v0"
+type = "decimal"
+
+[layers."Renter-Occupied Share"]
+vars = ["B25003_003E", "B25003_001E"]
+formula = "v0 / v1"
+type = "rate"
+
+[layers."White Alone"]
+vars = ["B02001_002E"]
+formula = "v0"
+type = "count"
+
+[layers."Hispanic or Latino"]
+vars = ["B03002_012E"]
+formula = "v0"
+type = "count"
+
+[layers."Bachelor's Degree or Higher"]
+vars = ["B15003_022E", "B15003_023E", "B15003_024E", "B15003_025E", "B15003_001E"]
+formula = "(v0 + v1 + v2 + v3) / v4"
+type = "rate"

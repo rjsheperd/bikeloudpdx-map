@@ -1,0 +1,148 @@
+#+TITLE: Demographics Proxy (index.js)
+#+DESCRIPTION: How the demographics tile proxy server works
+
+* Overview
+
+=index.js= is a Bun HTTP server that acts as a caching proxy between the frontend map and two Census Bureau APIs:
+
+- *ACS 5-Year Estimates* — demographic data (population, income, commute mode, etc.)
+- *TIGERweb* — geographic boundary geometries (counties, tracts, block groups)
+
+It fetches raw data from both sources, joins them by GEOID, and serves the result as Mapbox Vector Tiles (MVT/PBF) for efficient rendering in MapLibre GL.
+
+* Startup Flow
+
+1. Parse =demographics.toml= for layer definitions, geography scope, and cache TTLs
+2. Compile each layer's formula (e.g. =v0 / v1=) into a JavaScript function
+3. Build slug ↔ name lookup tables for URL routing
+4. Open (or create) =demographics.db= SQLite database for caching
+5. Start HTTP server on =PORT= (default 3001)
+6. Begin background pre-caching of all layer/geography combinations
+
+* Configuration (=demographics.toml=)
+
+| Section       | Purpose                                            |
+|---------------+----------------------------------------------------|
+| =[geography]= | State FIPS + county FIPS codes to include           |
+| =[acs]=       | ACS year and dataset (e.g. =2023=, =acs5=)         |
+| =[cache]=     | TTL in days for layer data and geometry caches      |
+| =[layers.*]=  | Named layers with ACS variable codes + formula      |
+
+Each layer definition has:
+- =vars= — array of ACS variable codes (e.g. =["B08301_018E", "B08301_001E"]=)
+- =formula= — expression using =v0=, =v1=, etc. (e.g. =v0 / v1=)
+- =type= — display format: =count=, =rate=, =currency=, or =decimal=
+
+* Data Pipeline
+
+For a given layer + geography combination:
+
+#+begin_example
+  TIGERweb (boundaries)  +  ACS API (data)
+          │                        │
+          └──────── joinData() ────┘
+                       │
+               GeoJSON FeatureCollection
+               (with value property + metadata)
+                       │
+                  geojson-vt
+                       │
+                  Tile index (in-memory)
+                       │
+                  vt-pbf → PBF tiles
+#+end_example
+
+** Geometry Fetch (=fetchTIGERGeoJSON=)
+
+Queries TIGERweb ArcGIS REST endpoints with pagination (2000 features per page). Returns a GeoJSON FeatureCollection with =GEOID= and =NAME= properties.
+
+** ACS Data Fetch (=fetchACSData=)
+
+Queries the Census ACS API for the requested variables. For tracts and block groups, makes one request per county (API requirement) and merges results.
+
+** Join (=joinData=)
+
+Matches geometry features to ACS rows by GEOID (concatenation of state + county + tract + block group FIPS codes). Computes the derived =value= using the layer's compiled formula. Tracks min/max for the color ramp.
+
+* Caching
+
+Two-tier caching strategy:
+
+** SQLite (=demographics.db=)
+
+| Table        | Key format                  | TTL                  | Contents                  |
+|--------------+-----------------------------+----------------------+---------------------------|
+| =cache=      | =geo:slug:year=             | =layers_ttl_days=    | Full joined GeoJSON       |
+| =cache=      | =variables:year:dataset=    | 90 days              | ACS variable catalog      |
+| =geometries= | =counties= / =tracts= / …  | =geometry_ttl_days=  | Raw TIGERweb GeoJSON      |
+
+** In-Memory (=tileIndexCache=)
+
+=Map<string, geojson-vt index>= — built from cached GeoJSON on first tile request. Lost on server restart but rebuilt quickly from SQLite cache.
+
+* HTTP Endpoints
+
+All endpoints return CORS headers (=Access-Control-Allow-Origin: *=).
+
+** =GET /demographics/layers=
+
+Returns JSON array of configured layers:
+#+begin_src json
+[{ "name": "Bicycle Commuters", "slug": "bicycle-commuters", "type": "count" }]
+#+end_src
+
+** =GET /demographics/metadata/:geo/:layer=
+
+Returns layer metadata (min, max, type, year) without the full GeoJSON. Used by the frontend to build the color ramp before requesting tiles.
+
+- =:geo= — =counties=, =tracts=, or =block-groups=
+- =:layer= — layer slug (e.g. =bicycle-commute-share=)
+
+** =GET /demographics/tiles/:geo/:layer/:z/:x/:y.pbf=
+
+Returns a single Mapbox Vector Tile. The PBF source-layer name is =geo_slug= (e.g. =tracts_bicycle-commuters=). Returns =204 No Content= for empty tiles.
+
+** =GET /demographics/:geo/:layer=
+
+Returns the full joined GeoJSON FeatureCollection (large — mostly used for debugging).
+
+** =GET /demographics/variables?q=...&limit=...=
+
+Searches the ACS variable catalog by code, label, or concept. Returns up to =limit= results (default 20). Requires =q= to be at least 2 characters.
+
+The catalog is fetched from the Census API on first request and cached in SQLite for 90 days. Only estimate variables (code ending in =E=) with numeric =predicateType= are included.
+
+** =GET /demographics/metadata/:geo/var/:varCode=
+
+Ad-hoc metadata endpoint for any single ACS variable. Dynamically registers the variable as a layer and returns metadata in the same shape as configured layers.
+
+** =GET /demographics/tiles/:geo/var/:varCode/:z/:x/:y.pbf=
+
+Ad-hoc tile endpoint for any single ACS variable. Source-layer name is =geo_var-code= (e.g. =tracts_var-b08301_018e=).
+
+* Pre-caching (=precacheAll=)
+
+Runs in the background after server start. Iterates all geography × layer combinations:
+
+1. Fetches TIGERweb geometry (shared per geography)
+2. Fetches ACS data and joins with geometry
+3. Stores result in SQLite
+4. Builds in-memory tile index
+
+Skips combinations already cached within TTL. The server accepts requests immediately — uncached layers are built on demand.
+
+* Environment Variables
+
+| Variable         | Default | Purpose                                           |
+|------------------+---------+---------------------------------------------------|
+| =CENSUS_API_KEY= | (none)  | Census API key (recommended to avoid rate limits)  |
+| =PORT=           | =3001=  | HTTP server port                                   |
+
+* Dependencies
+
+| Package       | Purpose                                    |
+|---------------+--------------------------------------------|
+| =bun:sqlite=  | SQLite cache (built into Bun)              |
+| =smol-toml=   | TOML config parsing                        |
+| =geojson-vt=  | Slices GeoJSON into vector tile indexes    |
+| =vt-pbf=      | Encodes geojson-vt tiles as Protobuf (PBF) |
