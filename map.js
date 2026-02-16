@@ -39,6 +39,29 @@ document.addEventListener('DOMContentLoaded', () => {
         document.querySelector('.sidebar').classList.remove('open');
     });
 
+    // Swipe to open/close sidebar on mobile
+    let touchStartX = 0;
+    let touchStartY = 0;
+    const swipeThreshold = 60;
+
+    document.addEventListener('touchstart', (e) => {
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+    }, { passive: true });
+
+    document.addEventListener('touchend', (e) => {
+        const dx = e.changedTouches[0].clientX - touchStartX;
+        const dy = e.changedTouches[0].clientY - touchStartY;
+        // Only count horizontal swipes (ignore vertical scrolling)
+        if (Math.abs(dx) < swipeThreshold || Math.abs(dy) > Math.abs(dx)) return;
+        const sidebar = document.querySelector('.sidebar');
+        if (dx > 0) {
+            sidebar.classList.add('open');
+        } else {
+            sidebar.classList.remove('open');
+        }
+    }, { passive: true });
+
     map.on('load', async () => {
         // Find the index of the first symbol layer and road layer in the map style
         const layers = map.getStyle().layers;
@@ -349,7 +372,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     "#f23c0a"
                 ],
                 "circle-radius": {
-                    "stops": [[12, 2], [14, 5]],
+                    "stops": [[12, 4], [14, 8]],
                     "type": "exponential"
                 },
                 "circle-stroke-width": 0.1
@@ -422,47 +445,76 @@ document.addEventListener('DOMContentLoaded', () => {
         //////////// Map Interactivity /////////////
         ////////////////////////////////////////////
 
-        // On-hover pop-ups of PDX Reporter issues
-        const pdxReporterPopup = new maplibregl.Popup({closeButton: false, closeOnClick: false, className: 'pdx_reporter_popup'});
+        // PDX Reporter info panel (fixed bottom-right)
+        const reporterPanel = document.createElement('div');
+        reporterPanel.className = 'pdx-reporter-panel';
+        document.body.appendChild(reporterPanel);
+
         let currentHoveredReportCoords = undefined;
+        let pinnedReportEntryId = null;
+
+        function reporterPanelHTML(properties, pinned) {
+            return `
+                ${pinned ? '<button class="reporter-panel-close" aria-label="Close">&times;</button>' : ''}
+                <h2>${properties.title}</h2>
+                <p><strong>Category:</strong> ${properties.category}</p>
+                <p><strong>Status:</strong> ${properties.status}</p>
+                <p>${properties.address}</p>
+                <p>${properties.published}</p>
+                <p>${properties.comment}</p>
+            `;
+        }
+
+        function unpinReporterPanel() {
+            pinnedReportEntryId = null;
+            highlightReport(null);
+            reporterPanel.classList.remove('visible', 'pinned');
+        }
+
         map.on('mousemove', pdxReporterLayer, (e) => {
             const featureCoordinates = e.features[0].geometry.coordinates.toString();
             if (currentHoveredReportCoords !== featureCoordinates) {
                 currentHoveredReportCoords = featureCoordinates;
                 map.getCanvas().style.cursor = 'pointer';
-                
-                const coordinates = e.features[0].geometry.coordinates.slice();
-                const properties = e.features[0].properties;
 
-                const t = document.createElement('h2');
-                t.innerText = properties.title;
-                const d = document.createElement('p');
-                d.innerText = properties.published;
-                const c = document.createElement('p');
-                c.innerText = `Category: ${properties.category}`;
-                const s = document.createElement('p');
-                s.innerText = `Status: ${properties.status}`;
-                const a = document.createElement('p');
-                a.innerText = properties.address;
-                const n = document.createElement('p');
-                n.innerText = properties.comment;
-
-                const div = document.createElement('div');
-                div.appendChild(t);
-                div.appendChild(c);
-                div.appendChild(s);
-                div.appendChild(a);
-                div.appendChild(d);
-                div.appendChild(n);
-
-                pdxReporterPopup.setLngLat(coordinates).setDOMContent(div).addTo(map);
+                if (!pinnedReportEntryId) {
+                    reporterPanel.innerHTML = reporterPanelHTML(e.features[0].properties, false);
+                    reporterPanel.classList.add('visible');
+                }
             }
         });
 
         map.on('mouseleave', pdxReporterLayer, () => {
             currentHoveredReportCoords = undefined;
             map.getCanvas().style.cursor = '';
-            pdxReporterPopup.remove();
+            if (!pinnedReportEntryId) {
+                reporterPanel.classList.remove('visible');
+            }
+        });
+
+        // Click a reporter circle → pin the panel and show highlight ring
+        map.on('click', pdxReporterLayer, (e) => {
+            if (!e.features.length) return;
+            const properties = e.features[0].properties;
+            const entryId = properties.entry_id;
+
+            pinnedReportEntryId = entryId;
+            highlightReport(entryId);
+            reporterPanel.innerHTML = reporterPanelHTML(properties, true);
+            reporterPanel.querySelector('.reporter-panel-close').addEventListener('click', unpinReporterPanel);
+            reporterPanel.classList.add('visible', 'pinned');
+        });
+
+        // Click elsewhere on the map → unpin
+        map.on('click', (e) => {
+            if (!pinnedReportEntryId) return;
+            // Check if the click was on a reporter feature
+            const features = map.queryRenderedFeatures(e.point, { layers: [pdxReporterLayer] });
+            if (features.length === 0) {
+                pinnedReportEntryId = null;
+                highlightReport(null);
+                reporterPanel.classList.remove('visible', 'pinned');
+            }
         });
 
         // PBOT bike route guidance signs pop-ups
@@ -706,6 +758,35 @@ document.addEventListener('DOMContentLoaded', () => {
         const legend = document.querySelector('.sidebar .legend_main_layers');
         generateLegend(map, legend, layerConfig);
 
+        // Highlight ring layer for selected reporter circle
+        const highlightLayer = 'pdx-reporter-highlight';
+        map.addLayer({
+            id: highlightLayer,
+            type: 'circle',
+            source: 'pdx-reporter-src',
+            paint: {
+                "circle-radius": {
+                    "stops": [[12, 10], [14, 16]],
+                    "type": "exponential"
+                },
+                "circle-color": "transparent",
+                "circle-stroke-width": 3,
+                "circle-stroke-color": "#0074d9",
+            },
+            filter: ["==", ["get", "entry_id"], ""],
+        });
+
+        function highlightReport(entryId) {
+            if (entryId) {
+                map.setFilter(highlightLayer, ["==", ["get", "entry_id"], entryId]);
+            } else {
+                map.setFilter(highlightLayer, ["==", ["get", "entry_id"], ""]);
+            }
+        }
+
+        // Reports viewer: tab switching, rendering, filtering
+        initReportsViewer(pdxReporterGeoData, map, highlightReport, highlightLayer);
+
         // Fetching and applying the dynamic layers takes a moment, so we do this last
         const markingsDynamicLayers = await fetch('data/pbot-assets-dynamic-layers.json').then(r => r.json());
         markingsService.setDynamicLayers(markingsDynamicLayers);
@@ -833,4 +914,292 @@ function generateIcon(icon, container) {
     container.appendChild(iconItem);
     iconItem.appendChild(imgDiv);
     iconItem.appendChild(labelDiv);
+}
+
+function initReportsViewer(geoData, map, highlightReport, highlightLayer) {
+    const pdxReporterLayer = 'pdx-reporter-points';
+    const tabs = document.querySelectorAll('.tab-bar .tab');
+    const reportsEl = document.getElementById('reports-viewer');
+    const sidebar = document.querySelector('.sidebar');
+    const hamburger = document.querySelector('.hamburger');
+    const reportsList = document.querySelector('.reports-list');
+    // Desktop filters
+    const filterCategory = document.getElementById('filter-category');
+    const filterStatus = document.getElementById('filter-status');
+    const filterDateFrom = document.getElementById('filter-date-from');
+    const filterDateTo = document.getElementById('filter-date-to');
+
+    // Mobile filters
+    const mFilterCategory = document.getElementById('m-filter-category');
+    const mFilterStatus = document.getElementById('m-filter-status');
+    const mFilterDateFrom = document.getElementById('m-filter-date-from');
+    const mFilterDateTo = document.getElementById('m-filter-date-to');
+
+    // Sync mobile → desktop and re-render
+    function syncMobileToDesktop() {
+        filterCategory.value = mFilterCategory.value;
+        filterStatus.value = mFilterStatus.value;
+        filterDateFrom.value = mFilterDateFrom.value;
+        filterDateTo.value = mFilterDateTo.value;
+        renderReports();
+    }
+
+    // Sync desktop → mobile
+    function syncDesktopToMobile() {
+        mFilterCategory.value = filterCategory.value;
+        mFilterStatus.value = filterStatus.value;
+        mFilterDateFrom.value = filterDateFrom.value;
+        mFilterDateTo.value = filterDateTo.value;
+    }
+
+    [mFilterCategory, mFilterStatus, mFilterDateFrom, mFilterDateTo].forEach(el => {
+        el.addEventListener('change', syncMobileToDesktop);
+    });
+
+    let reportsActive = false;
+    let savedLayerVisibility = {};
+    let popup = new maplibregl.Popup({closeOnClick: true, offset: 8});
+
+    // Mobile filter toggle
+    const filterToggle = document.querySelector('.reports-filter-toggle');
+    const mobileFiltersOverlay = document.querySelector('.mobile-filters-overlay');
+    filterToggle.addEventListener('click', () => {
+        mobileFiltersOverlay.classList.toggle('open');
+        filterToggle.classList.toggle('active');
+    });
+
+    // Click a reporter circle on the map → highlight and scroll to matching card (reports mode)
+    map.on('click', pdxReporterLayer, (e) => {
+        if (!reportsActive || !e.features.length) return;
+        const entryId = e.features[0].properties.entry_id;
+        if (!entryId) return;
+
+        highlightReport(entryId);
+
+        const card = reportsList.querySelector(`.report-card[data-id="${entryId}"]`);
+        if (card) {
+            reportsList.querySelectorAll('.report-card').forEach(c => c.classList.remove('selected'));
+            card.classList.add('selected');
+            card.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+        }
+    });
+
+    // Populate category filter from unique categories in data
+    const categories = [...new Set(
+        geoData.features.map(f => f.properties.category).filter(Boolean)
+    )].sort();
+    categories.forEach(cat => {
+        const opt = document.createElement('option');
+        opt.value = cat;
+        opt.textContent = cat;
+        filterCategory.appendChild(opt);
+
+        const mOpt = opt.cloneNode(true);
+        mFilterCategory.appendChild(mOpt);
+    });
+
+    // Tab switching
+    tabs.forEach(tab => {
+        tab.addEventListener('click', () => {
+            tabs.forEach(t => t.classList.remove('active'));
+            tab.classList.add('active');
+
+            if (tab.dataset.tab === 'reports') {
+                reportsActive = true;
+                sidebar.style.display = 'none';
+                hamburger.classList.add('hide-for-reports');
+                filterToggle.classList.add('visible');
+                reportsEl.classList.remove('hidden');
+
+                // Hide all layers except the reporter layer and base map
+                hideNonReporterLayers(map, pdxReporterLayer);
+
+                // Ensure reports layer is visible
+                map.setLayoutProperty(pdxReporterLayer, 'visibility', 'visible');
+
+                // Remove minzoom so reporter dots are visible at all zoom levels
+                map.setLayerZoomRange(pdxReporterLayer, 0, 24);
+                map.setLayerZoomRange(highlightLayer, 0, 24);
+
+                renderReports();
+                map.resize();
+            } else {
+                reportsActive = false;
+                reportsEl.classList.add('hidden');
+                sidebar.style.display = '';
+                hamburger.classList.remove('hide-for-reports');
+                filterToggle.classList.remove('visible', 'active');
+                mobileFiltersOverlay.classList.remove('open');
+
+                // Clear reports highlight (bike map click handler manages its own)
+                highlightReport(null);
+
+                // Ensure reports layer is disabled
+                map.setLayoutProperty(pdxReporterLayer, 'visibility', 'none');
+
+                // Restore all layers
+                restoreLayerVisibility(map);
+
+                // Restore original minzoom
+                map.setLayerZoomRange(pdxReporterLayer, 12, 24);
+                map.setLayerZoomRange(highlightLayer, 12, 24);
+
+                // Clear any filter on reporter layer
+                map.setFilter(pdxReporterLayer, null);
+
+                map.resize();
+            }
+        });
+    });
+
+    // Desktop filter change handlers
+    [filterCategory, filterStatus, filterDateFrom, filterDateTo].forEach(el => {
+        el.addEventListener('change', () => {
+            syncDesktopToMobile();
+            renderReports();
+        });
+    });
+
+    function hideNonReporterLayers(map, keepLayer) {
+        savedLayerVisibility = {};
+        map.getStyle().layers.forEach(layer => {
+          // Keep base map layers (from the style's own sources) and the reporter layer
+          if (layer.id === keepLayer || layer.id === highlightLayer) return;
+          if (layer.source === 'openmaptiles' || layer.source === 'ne2_shaded' || !layer.source) return;
+          const vis = map.getLayoutProperty(layer.id, 'visibility');
+          savedLayerVisibility[layer.id] = vis;
+          if (vis !== 'none') {
+            map.setLayoutProperty(layer.id, 'visibility', 'none');
+          }
+        });
+    }
+
+    function restoreLayerVisibility(map) {
+        for (const [layerId, vis] of Object.entries(savedLayerVisibility)) {
+            map.setLayoutProperty(layerId, 'visibility', vis);
+        }
+        savedLayerVisibility = {};
+    }
+
+    function getFilteredFeatures() {
+        return geoData.features.filter(f => {
+            const props = f.properties;
+
+            if (filterCategory.value && props.category !== filterCategory.value) return false;
+
+            if (filterStatus.value === 'Open' && props.status === 'Closed') return false;
+            if (filterStatus.value === 'Closed' && props.status !== 'Closed') return false;
+
+            if (filterDateFrom.value || filterDateTo.value) {
+                const published = props.published ? new Date(props.published) : null;
+                if (!published) return false;
+                if (filterDateFrom.value && published < new Date(filterDateFrom.value)) return false;
+                if (filterDateTo.value && published > new Date(filterDateTo.value + 'T23:59:59')) return false;
+            }
+
+            return true;
+        });
+    }
+
+    function buildMapFilter() {
+        const conditions = [];
+
+        if (filterCategory.value) {
+            conditions.push(["==", ["get", "category"], filterCategory.value]);
+        }
+
+        if (filterStatus.value === 'Open') {
+            conditions.push(["!=", ["get", "status"], "Closed"]);
+        } else if (filterStatus.value === 'Closed') {
+            conditions.push(["==", ["get", "status"], "Closed"]);
+        }
+
+        if (filterDateFrom.value) {
+            conditions.push([">=", ["get", "published"], filterDateFrom.value]);
+        }
+        if (filterDateTo.value) {
+            conditions.push(["<=", ["get", "published"], filterDateTo.value + 'T23:59:59']);
+        }
+
+        if (conditions.length === 0) return null;
+        if (conditions.length === 1) return conditions[0];
+        return ["all", ...conditions];
+    }
+
+    function statusClass(status) {
+        if (status === 'Closed') return 'closed';
+        if (status === 'Referred') return 'referred';
+        if (status === 'Work In Progress') return 'wip';
+        return 'open';
+    }
+
+    function renderReports() {
+        const features = getFilteredFeatures();
+
+        // Apply matching filter to the existing map layer
+        map.setFilter(pdxReporterLayer, buildMapFilter());
+
+        // Sort by date descending
+        features.sort((a, b) => {
+            const da = a.properties.published ? new Date(a.properties.published) : 0;
+            const db = b.properties.published ? new Date(b.properties.published) : 0;
+            return db - da;
+        });
+
+        reportsList.innerHTML = features.map((f, i) => {
+            const p = f.properties;
+            const sc = statusClass(p.status);
+            const dateStr = p.published ? new Date(p.published).toLocaleDateString() : '';
+            const hasDescription = p.comment && p.comment.trim();
+            const descriptionHtml = hasDescription
+                ? `<button class="expand-btn"><span class="chevron">&#9654;</span> Details</button>
+                   <div class="report-description">${p.comment}</div>`
+                : '';
+            return `
+                <div class="report-card status-${sc}" data-id="${p.entry_id || ''}" data-lng="${f.geometry.coordinates[0]}" data-lat="${f.geometry.coordinates[1]}">
+                    <h3>${p.title || 'Untitled'}</h3>
+                    <div class="report-meta">
+                        <span class="status-badge ${sc}">${p.status || 'Open'}</span>
+                        <span>${p.category || ''}</span>
+                        <span>${p.address || ''}</span>
+                        <span>${dateStr}</span>
+                    </div>
+                    ${descriptionHtml}
+                </div>
+            `;
+        }).join('');
+
+        if (features.length === 0) {
+            reportsList.innerHTML = '<p style="padding: 20px; text-align: center; color: #888;">No reports match the current filters.</p>';
+            return;
+        }
+
+        // Attach click handlers to cards
+        reportsList.querySelectorAll('.report-card').forEach(card => {
+            card.addEventListener('click', () => {
+                const lng = parseFloat(card.dataset.lng);
+                const lat = parseFloat(card.dataset.lat);
+
+                reportsList.querySelectorAll('.report-card').forEach(c => c.classList.remove('selected'));
+                card.classList.add('selected');
+                highlightReport(card.dataset.id);
+
+                if (!isNaN(lng) && !isNaN(lat)) {
+                    map.flyTo({center: [lng, lat], zoom: 16});
+                    popup
+                        .setLngLat([lng, lat])
+                        .setHTML(`<strong>${card.querySelector('h3').textContent}</strong>`)
+                        .addTo(map);
+                }
+            });
+
+            const expandBtn = card.querySelector('.expand-btn');
+            if (expandBtn) {
+                expandBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    card.classList.toggle('expanded');
+                });
+            }
+        });
+    }
 }
