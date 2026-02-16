@@ -210,6 +210,91 @@ body {
     margin: 0 0 3px;
 }
 
+/* Project viewer panel (fixed bottom-right, like reporter panel) */
+.project-viewer-panel {
+    position: absolute;
+    bottom: 48px;
+    right: 10px;
+    width: 300px;
+    max-height: 280px;
+    overflow-y: auto;
+    background-color: #ffffffdd;
+    backdrop-filter: blur(8px);
+    border: 1px solid #dbd4d4;
+    border-radius: 8px;
+    box-shadow: 2px 2px 6px #00000030;
+    padding: 10px 12px;
+    z-index: 999;
+    font-size: 0.85em;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s;
+}
+
+.project-viewer-panel.visible {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.project-viewer-panel.pinned {
+    border-color: #0074d9;
+    box-shadow: 0 0 0 2px #0074d944, 2px 2px 6px #00000030;
+}
+
+.project-panel-close {
+    position: absolute;
+    top: 6px;
+    right: 8px;
+    background: none;
+    border: none;
+    font-size: 1.3em;
+    line-height: 1;
+    color: #888;
+    cursor: pointer;
+    padding: 0 4px;
+}
+
+.project-panel-close:hover {
+    color: #333;
+}
+
+.project-viewer-panel h2 {
+    margin: 0 0 6px;
+    font-size: 1.1em;
+    padding-right: 20px;
+}
+
+.project-viewer-panel p {
+    margin: 0 0 3px;
+}
+
+.project-viewer-panel .project-panel-link {
+    display: inline-block;
+    margin-top: 6px;
+    color: #0074d9;
+    text-decoration: none;
+    font-weight: 600;
+}
+
+.project-viewer-panel .project-panel-link:hover {
+    text-decoration: underline;
+}
+
+.project-viewer-panel .project-panel-phase {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-size: 0.85em;
+    font-weight: 600;
+    color: #fff;
+    margin-bottom: 6px;
+}
+
+.project-panel-phase.construction { background: #e67e22; }
+.project-panel-phase.engineering { background: #3498db; }
+.project-panel-phase.planning { background: #7f8c8d; }
+.project-panel-phase.other-phase { background: #999; }
+
 /* Tab bar */
 .tab-bar {
     position: fixed;
@@ -259,6 +344,14 @@ body {
 }
 
 .mobile-filters-overlay {
+    display: none;
+}
+
+.projects-filter-toggle {
+    display: none;
+}
+
+.mobile-projects-overlay {
     display: none;
 }
 
@@ -426,6 +519,161 @@ body {
 .status-badge.referred { background: purple; }
 .status-badge.wip { background: gold; color: #333; }
 
+/* Projects viewer — sidebar-style panel */
+#projects-viewer {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 48px;
+    width: 25vw;
+    max-width: 500px;
+    min-width: 250px;
+    background-color: #ffffffee;
+    z-index: 1;
+    backdrop-filter: blur(3px);
+    box-shadow: 2px 0 3px 2px #00000036;
+    display: flex;
+    flex-direction: column;
+}
+
+#projects-viewer.hidden {
+    display: none;
+}
+
+.projects-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px;
+    background: #fff;
+    border-bottom: 1px solid #ddd;
+    flex-shrink: 0;
+}
+
+.projects-filters label {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 0.75em;
+    font-weight: 600;
+    color: #555;
+    flex: 1;
+    min-width: 100px;
+}
+
+.projects-filters select {
+    padding: 8px 10px;
+    border: 1px solid #ccc;
+    border-radius: 6px;
+    font-size: 1.2em;
+    font-weight: 400;
+    background: #fff;
+    width: 100%;
+}
+
+.projects-list {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-y: auto;
+    flex: 1;
+}
+
+.project-card {
+    background: #fff;
+    border-radius: 8px;
+    padding: 12px 14px;
+    box-shadow: 0 1px 3px #00000015;
+    border-left: 4px solid #999;
+    cursor: pointer;
+    transition: box-shadow 0.2s, border-color 0.2s;
+}
+
+.project-card:hover {
+    box-shadow: 0 2px 8px #00000025;
+}
+
+.project-card.selected {
+    border-left-color: #0074d9;
+    box-shadow: 0 0 0 2px #0074d944, 0 2px 8px #00000025;
+}
+
+.project-card.phase-construction {
+    border-left-color: #e67e22;
+}
+
+.project-card.phase-engineering {
+    border-left-color: #3498db;
+}
+
+.project-card.phase-planning {
+    border-left-color: #7f8c8d;
+}
+
+.project-card h3 {
+    margin: 0 0 4px;
+    font-size: 0.95em;
+}
+
+.project-card .project-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    font-size: 0.82em;
+    color: #555;
+    margin-top: 4px;
+}
+
+.project-card .phase-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-size: 0.8em;
+    font-weight: 600;
+    color: #fff;
+}
+
+.phase-badge.construction { background: #e67e22; }
+.phase-badge.engineering { background: #3498db; }
+.phase-badge.planning { background: #7f8c8d; }
+.phase-badge.other-phase { background: #999; }
+
+.project-card .project-description {
+    max-height: 0;
+    overflow: hidden;
+    transition: max-height 0.3s ease;
+    font-size: 0.85em;
+    color: #444;
+    line-height: 1.4;
+}
+
+.project-card.expanded .project-description {
+    max-height: 300px;
+}
+
+.project-card .expand-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: none;
+    border: none;
+    padding: 4px 0 0;
+    font-size: 0.78em;
+    color: #0074d9;
+    cursor: pointer;
+}
+
+.project-card .expand-btn .chevron {
+    display: inline-block;
+    transition: transform 0.2s;
+    font-size: 0.9em;
+}
+
+.project-card.expanded .expand-btn .chevron {
+    transform: rotate(90deg);
+}
+
 /* Adjust map and sidebar for tab bar */
 #map {
     bottom: 48px;
@@ -548,7 +796,51 @@ body {
         padding: 12px;
     }
 
+    .projects-filter-toggle {
+        display: none;
+        align-items: center;
+        justify-content: center;
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        z-index: 1001;
+        width: 44px;
+        height: 44px;
+        border: none;
+        border-radius: 6px;
+        background-color: #ffffffdd;
+        box-shadow: 0 1px 4px #00000040;
+        cursor: pointer;
+        color: #555;
+    }
+
+    .projects-filter-toggle.visible {
+        display: flex;
+    }
+
+    .projects-filter-toggle.active {
+        background-color: #0074d9;
+        color: #fff;
+    }
+
+    .mobile-projects-overlay.open {
+        display: block;
+        position: fixed;
+        top: 60px;
+        left: 10px;
+        right: 10px;
+        z-index: 1001;
+        background: #fff;
+        border-radius: 8px;
+        box-shadow: 0 2px 12px #00000030;
+        padding: 12px;
+    }
+
     #reports-viewer {
+        display: none !important;
+    }
+
+    #projects-viewer {
         display: none !important;
     }
 }

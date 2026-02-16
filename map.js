@@ -787,6 +787,9 @@ document.addEventListener('DOMContentLoaded', () => {
         // Reports viewer: tab switching, rendering, filtering
         initReportsViewer(pdxReporterGeoData, map, highlightReport, highlightLayer);
 
+        // Projects (CIP) viewer
+        initProjectsViewer(map);
+
         // Fetching and applying the dynamic layers takes a moment, so we do this last
         const markingsDynamicLayers = await fetch('data/pbot-assets-dynamic-layers.json').then(r => r.json());
         markingsService.setDynamicLayers(markingsDynamicLayers);
@@ -1202,4 +1205,447 @@ function initReportsViewer(geoData, map, highlightReport, highlightLayer) {
             }
         });
     }
+}
+
+function initProjectsViewer(map) {
+    const CIP_BASE = 'https://www.portlandmaps.com/od/rest/services/COP_OpenData_CityProjects/MapServer';
+    const LAYER_NUMS = [43, 44, 45]; // points, lines, polys
+    const SRC_IDS = ['cip-points-src', 'cip-lines-src', 'cip-polys-src'];
+    const LAYER_IDS = ['cip-polys-layer', 'cip-lines-layer', 'cip-points-layer'];
+
+    const tabs = document.querySelectorAll('.tab-bar .tab');
+    const projectsEl = document.getElementById('projects-viewer');
+    const sidebar = document.querySelector('.sidebar');
+    const hamburger = document.querySelector('.hamburger');
+    const projectsList = document.querySelector('.projects-list');
+    // Desktop filters
+    const filterPhase = document.getElementById('filter-phase');
+    const filterProgram = document.getElementById('filter-program');
+    const filterBureau = document.getElementById('filter-bureau');
+    const filterStatus = document.getElementById('filter-project-status');
+
+    // Mobile filters
+    const mFilterPhase = document.getElementById('m-filter-phase');
+    const mFilterProgram = document.getElementById('m-filter-program');
+    const mFilterBureau = document.getElementById('m-filter-bureau');
+    const mFilterStatus = document.getElementById('m-filter-project-status');
+
+    // Mobile filter toggle
+    const projFilterToggle = document.querySelector('.projects-filter-toggle');
+    const mobileProjectsOverlay = document.querySelector('.mobile-projects-overlay');
+
+    projFilterToggle.addEventListener('click', () => {
+        mobileProjectsOverlay.classList.toggle('open');
+        projFilterToggle.classList.toggle('active');
+    });
+
+    function syncMobileToDesktop() {
+        filterPhase.value = mFilterPhase.value;
+        filterProgram.value = mFilterProgram.value;
+        filterBureau.value = mFilterBureau.value;
+        filterStatus.value = mFilterStatus.value;
+        renderProjects();
+    }
+
+    function syncDesktopToMobile() {
+        mFilterPhase.value = filterPhase.value;
+        mFilterProgram.value = filterProgram.value;
+        mFilterBureau.value = filterBureau.value;
+        mFilterStatus.value = filterStatus.value;
+    }
+
+    [mFilterPhase, mFilterProgram, mFilterBureau, mFilterStatus].forEach(el => {
+        el.addEventListener('change', syncMobileToDesktop);
+    });
+
+    let projectsActive = false;
+    let allFeatures = [];
+    let dataLoaded = false;
+    let savedLayerVisibility = {};
+    let popup = new maplibregl.Popup({closeOnClick: true, offset: 8});
+
+    const phaseColorExpr = [
+        'match', ['get', 'Phase'],
+        'Construction', '#e67e22',
+        'Engineering & Design', '#3498db',
+        'Planning', '#7f8c8d',
+        '#999'
+    ];
+
+    // Project info panel (fixed bottom-right)
+    const projectPanel = document.createElement('div');
+    projectPanel.className = 'project-viewer-panel';
+    document.body.appendChild(projectPanel);
+
+    let pinnedProjectId = null;
+
+    function projectPanelHTML(p, pinned) {
+        const pc = phaseClass(p.Phase);
+        const cost = formatCost(p.Estimated_Total_Project_Cost);
+        return `
+            ${pinned ? '<button class="project-panel-close" aria-label="Close">&times;</button>' : ''}
+            <span class="project-panel-phase ${pc}">${p.Phase || 'Unknown'}</span>
+            <h2>${p.Project_Name || 'Untitled'}</h2>
+            ${p.Program ? `<p><strong>Program:</strong> ${p.Program}</p>` : ''}
+            ${p.Bureau_Name ? `<p><strong>Bureau:</strong> ${p.Bureau_Name}</p>` : ''}
+            ${p.Status ? `<p><strong>Status:</strong> ${p.Status}</p>` : ''}
+            ${cost ? `<p><strong>Cost:</strong> ${cost}</p>` : ''}
+            ${p.Project_Description ? `<p>${p.Project_Description}</p>` : ''}
+            ${p.URL ? `<a class="project-panel-link" href="${p.URL}" target="_blank" rel="noopener">More info &rarr;</a>` : ''}
+        `;
+    }
+
+    function unpinProjectPanel() {
+        pinnedProjectId = null;
+        projectPanel.classList.remove('visible', 'pinned');
+    }
+
+    async function fetchAllGeoJSON(layerNum) {
+        const features = [];
+        let offset = 0;
+        const limit = 1000;
+        while (true) {
+            const url = `${CIP_BASE}/${layerNum}/query?where=1%3D1&outFields=*&f=geojson&resultOffset=${offset}&resultRecordCount=${limit}`;
+            const resp = await fetch(url);
+            const data = await resp.json();
+            if (data.features) features.push(...data.features);
+            if (!data.exceededTransferLimit) break;
+            offset += limit;
+        }
+        return features;
+    }
+
+    async function loadData() {
+        if (dataLoaded) return;
+        projectsList.innerHTML = '<p style="padding: 20px; text-align: center; color: #888;">Loading projects...</p>';
+
+        const [pointFeatures, lineFeatures, polyFeatures] = await Promise.all(
+            LAYER_NUMS.map(n => fetchAllGeoJSON(n))
+        );
+
+        // Add sources
+        map.addSource(SRC_IDS[0], {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: pointFeatures }
+        });
+        map.addSource(SRC_IDS[1], {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: lineFeatures }
+        });
+        map.addSource(SRC_IDS[2], {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: polyFeatures }
+        });
+
+        // Add layers (polys first so they render below)
+        map.addLayer({
+            id: 'cip-polys-layer',
+            type: 'fill',
+            source: SRC_IDS[2],
+            layout: { visibility: 'none' },
+            paint: {
+                'fill-color': phaseColorExpr,
+                'fill-opacity': 0.3
+            }
+        });
+
+        map.addLayer({
+            id: 'cip-lines-layer',
+            type: 'line',
+            source: SRC_IDS[1],
+            layout: { visibility: 'none' },
+            paint: {
+                'line-color': phaseColorExpr,
+                'line-width': 3
+            }
+        });
+
+        map.addLayer({
+            id: 'cip-points-layer',
+            type: 'circle',
+            source: SRC_IDS[0],
+            layout: { visibility: 'none' },
+            paint: {
+                'circle-color': phaseColorExpr,
+                'circle-radius': 6,
+                'circle-stroke-color': '#fff',
+                'circle-stroke-width': 1.5
+            }
+        });
+
+        allFeatures = [...pointFeatures, ...lineFeatures, ...polyFeatures];
+
+        // Map click on project features → scroll to card (desktop) + pin panel
+        LAYER_IDS.forEach(layerId => {
+            map.on('click', layerId, (e) => {
+                if (!e.features.length) return;
+                const properties = e.features[0].properties;
+                const projId = properties.Project_Number_SAP;
+
+                // Pin the info panel
+                pinnedProjectId = projId;
+                projectPanel.innerHTML = projectPanelHTML(properties, true);
+                projectPanel.querySelector('.project-panel-close').addEventListener('click', unpinProjectPanel);
+                projectPanel.classList.add('visible', 'pinned');
+
+                // Scroll to card in sidebar (desktop, projects tab only)
+                if (projectsActive && projId) {
+                    const card = projectsList.querySelector(`.project-card[data-id="${projId}"]`);
+                    if (card) {
+                        projectsList.querySelectorAll('.project-card').forEach(c => c.classList.remove('selected'));
+                        card.classList.add('selected');
+                        card.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+                    }
+                }
+            });
+
+            // Hover → show panel (desktop only, not pinned)
+            map.on('mousemove', layerId, (e) => {
+                if (!e.features.length) return;
+                map.getCanvas().style.cursor = 'pointer';
+                if (!pinnedProjectId) {
+                    projectPanel.innerHTML = projectPanelHTML(e.features[0].properties, false);
+                    projectPanel.classList.add('visible');
+                }
+            });
+
+            map.on('mouseleave', layerId, () => {
+                map.getCanvas().style.cursor = '';
+                if (!pinnedProjectId) {
+                    projectPanel.classList.remove('visible');
+                }
+            });
+        });
+
+        // Click elsewhere on map → unpin project panel
+        map.on('click', (e) => {
+            if (!pinnedProjectId) return;
+            const features = map.queryRenderedFeatures(e.point, { layers: LAYER_IDS });
+            if (features.length === 0) {
+                unpinProjectPanel();
+            }
+        });
+
+        // Populate filters
+        populateFilter(filterPhase, mFilterPhase, 'Phase');
+        populateFilter(filterProgram, mFilterProgram, 'Program');
+        populateFilter(filterBureau, mFilterBureau, 'Bureau_Name');
+        populateFilter(filterStatus, mFilterStatus, 'Status');
+
+        dataLoaded = true;
+    }
+
+    function populateFilter(selectEl, mobileSelectEl, prop) {
+        const vals = [...new Set(allFeatures.map(f => f.properties[prop]).filter(Boolean))].sort();
+        vals.forEach(v => {
+            const opt = document.createElement('option');
+            opt.value = v;
+            opt.textContent = v;
+            selectEl.appendChild(opt);
+            mobileSelectEl.appendChild(opt.cloneNode(true));
+        });
+    }
+
+    function phaseClass(phase) {
+        if (!phase) return 'other-phase';
+        if (phase === 'Construction') return 'construction';
+        if (phase.startsWith('Engineering')) return 'engineering';
+        if (phase === 'Planning') return 'planning';
+        return 'other-phase';
+    }
+
+    function getFilteredFeatures() {
+        return allFeatures.filter(f => {
+            const p = f.properties;
+            if (filterPhase.value && p.Phase !== filterPhase.value) return false;
+            if (filterProgram.value && p.Program !== filterProgram.value) return false;
+            if (filterBureau.value && p.Bureau_Name !== filterBureau.value) return false;
+            if (filterStatus.value && p.Status !== filterStatus.value) return false;
+            return true;
+        });
+    }
+
+    function buildMapFilter() {
+        const conditions = [];
+        if (filterPhase.value) conditions.push(['==', ['get', 'Phase'], filterPhase.value]);
+        if (filterProgram.value) conditions.push(['==', ['get', 'Program'], filterProgram.value]);
+        if (filterBureau.value) conditions.push(['==', ['get', 'Bureau_Name'], filterBureau.value]);
+        if (filterStatus.value) conditions.push(['==', ['get', 'Status'], filterStatus.value]);
+        if (conditions.length === 0) return null;
+        if (conditions.length === 1) return conditions[0];
+        return ['all', ...conditions];
+    }
+
+    function featureCentroid(f) {
+        const geom = f.geometry;
+        if (geom.type === 'Point') return geom.coordinates;
+        // Flatten to an array of [lng, lat] pairs regardless of geometry type
+        let coords;
+        switch (geom.type) {
+            case 'MultiPoint':
+            case 'LineString':
+                coords = geom.coordinates; break;
+            case 'MultiLineString':
+            case 'Polygon':
+                coords = geom.coordinates.flat(1); break;
+            case 'MultiPolygon':
+                coords = geom.coordinates.flat(2); break;
+            default:
+                coords = geom.coordinates.flat(Infinity);
+                coords = Array.from({length: coords.length / 2}, (_, i) => [coords[i * 2], coords[i * 2 + 1]]);
+        }
+        if (!coords.length) return [0, 0];
+        const sum = coords.reduce((acc, c) => [acc[0] + c[0], acc[1] + c[1]], [0, 0]);
+        return [sum[0] / coords.length, sum[1] / coords.length];
+    }
+
+    function formatCost(cost) {
+        if (!cost) return '';
+        const n = Number(cost);
+        if (isNaN(n)) return '';
+        return '$' + n.toLocaleString();
+    }
+
+    function renderProjects() {
+        const features = getFilteredFeatures();
+        const mapFilter = buildMapFilter();
+        LAYER_IDS.forEach(id => {
+            try { map.setFilter(id, mapFilter); } catch (e) { /* layer may not exist yet */ }
+        });
+
+        features.sort((a, b) => (a.properties.Project_Name || '').localeCompare(b.properties.Project_Name || ''));
+
+        if (features.length === 0) {
+            projectsList.innerHTML = '<p style="padding: 20px; text-align: center; color: #888;">No projects match the current filters.</p>';
+            return;
+        }
+
+        projectsList.innerHTML = features.map(f => {
+            const p = f.properties;
+            const pc = phaseClass(p.Phase);
+            const cost = formatCost(p.Estimated_Total_Project_Cost);
+            const centroid = featureCentroid(f);
+            const hasDesc = p.Project_Description && p.Project_Description.trim();
+            const descHtml = hasDesc
+                ? `<button class="expand-btn"><span class="chevron">&#9654;</span> Details</button>
+                   <div class="project-description">${p.Project_Description}</div>`
+                : '';
+            const urlHtml = p.URL ? `<a href="${p.URL}" target="_blank" rel="noopener" style="font-size:0.8em;color:#0074d9;" onclick="event.stopPropagation()">More info</a>` : '';
+            return `
+                <div class="project-card phase-${pc}" data-id="${p.Project_Number_SAP || ''}" data-lng="${centroid[0]}" data-lat="${centroid[1]}">
+                    <h3>${p.Project_Name || 'Untitled'}</h3>
+                    <div class="project-meta">
+                        <span class="phase-badge ${pc}">${p.Phase || 'Unknown'}</span>
+                        <span>${p.Program || ''}</span>
+                        <span>${p.Bureau_Name || ''}</span>
+                        ${cost ? `<span>${cost}</span>` : ''}
+                    </div>
+                    ${descHtml}
+                    ${urlHtml}
+                </div>
+            `;
+        }).join('');
+
+        // Card click handlers
+        projectsList.querySelectorAll('.project-card').forEach(card => {
+            card.addEventListener('click', () => {
+                const lng = parseFloat(card.dataset.lng);
+                const lat = parseFloat(card.dataset.lat);
+
+                projectsList.querySelectorAll('.project-card').forEach(c => c.classList.remove('selected'));
+                card.classList.add('selected');
+
+                if (!isNaN(lng) && !isNaN(lat)) {
+                    map.flyTo({center: [lng, lat], zoom: 15});
+                    popup
+                        .setLngLat([lng, lat])
+                        .setHTML(`<strong>${card.querySelector('h3').textContent}</strong>`)
+                        .addTo(map);
+                }
+            });
+
+            const expandBtn = card.querySelector('.expand-btn');
+            if (expandBtn) {
+                expandBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    card.classList.toggle('expanded');
+                });
+            }
+        });
+    }
+
+    function hideNonProjectLayers() {
+        savedLayerVisibility = {};
+        map.getStyle().layers.forEach(layer => {
+            if (LAYER_IDS.includes(layer.id)) return;
+            if (layer.source === 'openmaptiles' || layer.source === 'ne2_shaded' || !layer.source) return;
+            const vis = map.getLayoutProperty(layer.id, 'visibility');
+            savedLayerVisibility[layer.id] = vis;
+            if (vis !== 'none') {
+                map.setLayoutProperty(layer.id, 'visibility', 'none');
+            }
+        });
+    }
+
+    function restoreLayerVisibility() {
+        for (const [layerId, vis] of Object.entries(savedLayerVisibility)) {
+            map.setLayoutProperty(layerId, 'visibility', vis);
+        }
+        savedLayerVisibility = {};
+    }
+
+    // Tab switching
+    tabs.forEach(tab => {
+        tab.addEventListener('click', async () => {
+            if (tab.dataset.tab === 'projects') {
+                projectsActive = true;
+                sidebar.style.display = 'none';
+                hamburger.classList.add('hide-for-reports');
+                projFilterToggle.classList.add('visible');
+                projectsEl.classList.remove('hidden');
+
+                await loadData();
+                hideNonProjectLayers();
+
+                LAYER_IDS.forEach(id => {
+                    map.setLayoutProperty(id, 'visibility', 'visible');
+                });
+
+                renderProjects();
+                map.resize();
+            } else {
+                if (projectsActive) {
+                    projectsActive = false;
+                    projectsEl.classList.add('hidden');
+                    projFilterToggle.classList.remove('visible', 'active');
+                    mobileProjectsOverlay.classList.remove('open');
+                    unpinProjectPanel();
+
+                    LAYER_IDS.forEach(id => {
+                        try { map.setLayoutProperty(id, 'visibility', 'none'); } catch (e) {}
+                    });
+                    LAYER_IDS.forEach(id => {
+                        try { map.setFilter(id, null); } catch (e) {}
+                    });
+
+                    restoreLayerVisibility();
+                }
+
+                if (tab.dataset.tab === 'map') {
+                    sidebar.style.display = '';
+                    hamburger.classList.remove('hide-for-reports');
+                }
+
+                map.resize();
+            }
+        });
+    });
+
+    // Desktop filter change handlers
+    [filterPhase, filterProgram, filterBureau, filterStatus].forEach(el => {
+        el.addEventListener('change', () => {
+            syncDesktopToMobile();
+            renderProjects();
+        });
+    });
 }

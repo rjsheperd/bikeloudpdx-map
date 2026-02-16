@@ -82,6 +82,31 @@
         </div>
     </div>
 
+    <!-- Mobile: floating projects filter toggle + overlay -->
+    <button class="projects-filter-toggle" aria-label="Toggle project filters">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
+        </svg>
+    </button>
+    <div class="mobile-projects-overlay">
+        <div class="projects-filters">
+            <label>Phase
+                <select id="m-filter-phase"><option value="">All Phases</option></select>
+            </label>
+            <label>Program
+                <select id="m-filter-program"><option value="">All Programs</option></select>
+            </label>
+        </div>
+        <div class="projects-filters">
+            <label>Bureau
+                <select id="m-filter-bureau"><option value="">All Bureaus</option></select>
+            </label>
+            <label>Status
+                <select id="m-filter-project-status"><option value="">All Statuses</option></select>
+            </label>
+        </div>
+    </div>
+
     <!-- Desktop: sidebar panel with filters + list -->
     <div id="reports-viewer" class="hidden">
         <div class="reports-filters">
@@ -105,6 +130,26 @@
             </label>
         </div>
         <div class="reports-list"></div>
+    </div>
+    <!-- Desktop: projects sidebar panel -->
+    <div id="projects-viewer" class="hidden">
+        <div class="projects-filters">
+            <label>Phase
+                <select id="filter-phase"><option value="">All Phases</option></select>
+            </label>
+            <label>Program
+                <select id="filter-program"><option value="">All Programs</option></select>
+            </label>
+        </div>
+        <div class="projects-filters">
+            <label>Bureau
+                <select id="filter-bureau"><option value="">All Bureaus</option></select>
+            </label>
+            <label>Status
+                <select id="filter-project-status"><option value="">All Statuses</option></select>
+            </label>
+        </div>
+        <div class="projects-list"></div>
     </div>
     <div class="tab-bar">
         <button class="tab active" data-tab="map" aria-label="Bike Map">
