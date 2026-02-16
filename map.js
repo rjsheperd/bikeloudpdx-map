@@ -790,6 +790,9 @@ document.addEventListener('DOMContentLoaded', () => {
         // Projects (CIP) viewer
         initProjectsViewer(map);
 
+        // Demographics (Census ACS) viewer
+        initDemographicsViewer(map);
+
         // Fetching and applying the dynamic layers takes a moment, so we do this last
         const markingsDynamicLayers = await fetch('data/pbot-assets-dynamic-layers.json').then(r => r.json());
         markingsService.setDynamicLayers(markingsDynamicLayers);
@@ -1647,5 +1650,501 @@ function initProjectsViewer(map) {
             syncDesktopToMobile();
             renderProjects();
         });
+    });
+}
+
+function initDemographicsViewer(map) {
+    const PROXY_BASE = 'http://localhost:3001';
+    const LAYER_ID = 'demographics-fill';
+    const OUTLINE_LAYER_ID = 'demographics-outline';
+    const SOURCE_ID = 'demographics-src';
+
+    // Color ramp: light blue → dark blue
+    const RAMP_COLORS = ['#f7fbff', '#deebf7', '#c6dbef', '#9ecae1', '#6baed6', '#3182bd', '#08519c', '#08306b'];
+
+    const tabs = document.querySelectorAll('.tab-bar .tab');
+    const demographicsEl = document.getElementById('demographics-viewer');
+    const sidebar = document.querySelector('.sidebar');
+    const hamburger = document.querySelector('.hamburger');
+    const legendEl = document.getElementById('demo-legend');
+    const statusEl = document.getElementById('demo-status');
+
+    // Desktop controls
+    const geoSelect = document.getElementById('demo-geo');
+    const layerSelect = document.getElementById('demo-layer');
+
+    // Mobile controls
+    const mGeoSelect = document.getElementById('m-demo-geo');
+    const mLayerSelect = document.getElementById('m-demo-layer');
+    const demoFilterToggle = document.querySelector('.demographics-filter-toggle');
+    const mobileDemoOverlay = document.querySelector('.mobile-demographics-overlay');
+
+    // ACS type-ahead controls (hidden)
+    const varSearchInput = document.getElementById('demo-var-search');
+    const varResultsEl = document.getElementById('demo-var-results');
+    const mVarSearchInput = document.getElementById('m-demo-var-search');
+    const mVarResultsEl = document.getElementById('m-demo-var-results');
+    let adHocVar = null;
+    let searchDebounceTimer = null;
+
+    // Layer type-ahead controls
+    const layerSearchInput = document.getElementById('demo-layer-search');
+    const layerResultsEl = document.getElementById('demo-layer-results');
+    const mLayerSearchInput = document.getElementById('m-demo-layer-search');
+    const mLayerResultsEl = document.getElementById('m-demo-layer-results');
+
+    demoFilterToggle.addEventListener('click', () => {
+        mobileDemoOverlay.classList.toggle('open');
+        demoFilterToggle.classList.toggle('active');
+    });
+
+    // Hover/click panel
+    const demoPanel = document.createElement('div');
+    demoPanel.className = 'demographics-panel';
+    document.body.appendChild(demoPanel);
+    let pinnedGEOID = null;
+
+    let demographicsActive = false;
+    let savedLayerVisibility = {};
+    let layerList = null;
+    let currentMetadata = null;
+    let currentSourceLayer = null;
+
+    // Sync mobile → desktop
+    function syncMobileToDesktop() {
+        geoSelect.value = mGeoSelect.value;
+        if (mLayerSelect.value) {
+            layerSelect.value = mLayerSelect.value;
+            clearAdHocVar();
+        }
+        loadLayer();
+    }
+
+    function syncDesktopToMobile() {
+        mGeoSelect.value = geoSelect.value;
+        mLayerSelect.value = layerSelect.value;
+    }
+
+    [mGeoSelect, mLayerSelect].forEach(el => {
+        el.addEventListener('change', syncMobileToDesktop);
+    });
+
+    // --- Type-ahead search ---
+
+    function renderVarResults(results, resultsEl) {
+        if (results.length === 0) {
+            resultsEl.innerHTML = '<div class="demo-var-item" style="color:#999;cursor:default;">No results</div>';
+            resultsEl.classList.add('open');
+            return;
+        }
+        resultsEl.innerHTML = results.map(v => {
+            const cleanLabel = v.label.replace(/^Estimate!!/, '').replace(/!!/g, ' > ');
+            return `<div class="demo-var-item" data-code="${v.code}" data-label="${cleanLabel.replace(/"/g, '&quot;')}">
+                <div class="var-code">${v.code}</div>
+                <div class="var-label">${cleanLabel}</div>
+                ${v.concept ? `<div class="var-concept">${v.concept}</div>` : ''}
+            </div>`;
+        }).join('');
+        resultsEl.classList.add('open');
+    }
+
+    function handleVarSearch(query, resultsEl) {
+        clearTimeout(searchDebounceTimer);
+        if (query.length < 2) {
+            resultsEl.classList.remove('open');
+            return;
+        }
+        searchDebounceTimer = setTimeout(async () => {
+            try {
+                const resp = await fetch(`${PROXY_BASE}/demographics/variables?q=${encodeURIComponent(query)}&limit=15`);
+                const results = await resp.json();
+                renderVarResults(results, resultsEl);
+            } catch (err) {
+                console.error('Variable search error:', err);
+                resultsEl.classList.remove('open');
+            }
+        }, 300);
+    }
+
+    function selectAdHocVar(code, label) {
+        adHocVar = code;
+        varSearchInput.value = label;
+        mVarSearchInput.value = label;
+        varResultsEl.classList.remove('open');
+        mVarResultsEl.classList.remove('open');
+        // Deselect configured layer dropdown
+        layerSelect.value = '';
+        mLayerSelect.value = '';
+        loadLayer();
+    }
+
+    function clearAdHocVar() {
+        adHocVar = null;
+        varSearchInput.value = '';
+        mVarSearchInput.value = '';
+        varResultsEl.classList.remove('open');
+        mVarResultsEl.classList.remove('open');
+    }
+
+    // Desktop search events
+    varSearchInput.addEventListener('input', () => {
+        handleVarSearch(varSearchInput.value.trim(), varResultsEl);
+    });
+    varResultsEl.addEventListener('click', (e) => {
+        const item = e.target.closest('.demo-var-item');
+        if (!item || !item.dataset.code) return;
+        selectAdHocVar(item.dataset.code, item.dataset.label);
+    });
+
+    // Mobile search events
+    mVarSearchInput.addEventListener('input', () => {
+        handleVarSearch(mVarSearchInput.value.trim(), mVarResultsEl);
+    });
+    mVarResultsEl.addEventListener('click', (e) => {
+        const item = e.target.closest('.demo-var-item');
+        if (!item || !item.dataset.code) return;
+        selectAdHocVar(item.dataset.code, item.dataset.label);
+    });
+
+    // Dismiss results on click outside or Escape
+    document.addEventListener('click', (e) => {
+        if (!e.target.closest('.demo-typeahead-wrap')) {
+            varResultsEl.classList.remove('open');
+            mVarResultsEl.classList.remove('open');
+            layerResultsEl.classList.remove('open');
+            mLayerResultsEl.classList.remove('open');
+        }
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            varResultsEl.classList.remove('open');
+            mVarResultsEl.classList.remove('open');
+            layerResultsEl.classList.remove('open');
+            mLayerResultsEl.classList.remove('open');
+        }
+    });
+
+    // --- Layer name type-ahead ---
+
+    function filterLayers(query) {
+        if (!layerList) return [];
+        const q = query.toLowerCase();
+        return layerList.filter(l => l.name.toLowerCase().includes(q));
+    }
+
+    function renderLayerResults(results, resultsEl) {
+        if (results.length === 0) {
+            resultsEl.innerHTML = '<div class="demo-var-item" style="color:#999;cursor:default;">No matching layers</div>';
+            resultsEl.classList.add('open');
+            return;
+        }
+        resultsEl.innerHTML = results.map(l =>
+            `<div class="demo-var-item" data-slug="${l.slug}">
+                <div class="var-label">${l.name}</div>
+            </div>`
+        ).join('');
+        resultsEl.classList.add('open');
+    }
+
+    function handleLayerSearch(query, resultsEl) {
+        if (!query) {
+            resultsEl.classList.remove('open');
+            return;
+        }
+        renderLayerResults(filterLayers(query), resultsEl);
+    }
+
+    function selectLayerFromSearch(slug) {
+        layerSelect.value = slug;
+        mLayerSelect.value = slug;
+        const layer = layerList.find(l => l.slug === slug);
+        layerSearchInput.value = '';
+        mLayerSearchInput.value = '';
+        layerResultsEl.classList.remove('open');
+        mLayerResultsEl.classList.remove('open');
+        clearAdHocVar();
+        syncDesktopToMobile();
+        loadLayer();
+    }
+
+    layerSearchInput.addEventListener('input', () => {
+        handleLayerSearch(layerSearchInput.value.trim(), layerResultsEl);
+    });
+    layerResultsEl.addEventListener('click', (e) => {
+        const item = e.target.closest('.demo-var-item');
+        if (!item || !item.dataset.slug) return;
+        selectLayerFromSearch(item.dataset.slug);
+    });
+
+    mLayerSearchInput.addEventListener('input', () => {
+        handleLayerSearch(mLayerSearchInput.value.trim(), mLayerResultsEl);
+    });
+    mLayerResultsEl.addEventListener('click', (e) => {
+        const item = e.target.closest('.demo-var-item');
+        if (!item || !item.dataset.slug) return;
+        selectLayerFromSearch(item.dataset.slug);
+    });
+
+    async function fetchLayerList() {
+        if (layerList) return;
+        const resp = await fetch(`${PROXY_BASE}/demographics/layers`);
+        layerList = await resp.json();
+        layerList.forEach(l => {
+            const opt = document.createElement('option');
+            opt.value = l.slug;
+            opt.textContent = l.name;
+            layerSelect.appendChild(opt);
+            mLayerSelect.appendChild(opt.cloneNode(true));
+        });
+    }
+
+    function formatValue(val, type) {
+        if (val === null || val === undefined) return 'N/A';
+        switch (type) {
+            case 'rate':     return (val * 100).toFixed(1) + '%';
+            case 'currency': return '$' + Math.round(val).toLocaleString();
+            case 'decimal':  return val.toFixed(1);
+            default:         return Math.round(val).toLocaleString();
+        }
+    }
+
+    function buildLegend(metadata) {
+        if (!metadata || metadata.min === metadata.max) {
+            legendEl.innerHTML = '';
+            return;
+        }
+        const stops = 5;
+        const labels = [];
+        for (let i = 0; i < stops; i++) {
+            const v = metadata.min + (metadata.max - metadata.min) * (i / (stops - 1));
+            labels.push(formatValue(v, metadata.type));
+        }
+
+        const gradient = RAMP_COLORS.map((c, i) => {
+            const pct = (i / (RAMP_COLORS.length - 1)) * 100;
+            return `${c} ${pct}%`;
+        }).join(', ');
+
+        legendEl.innerHTML = `
+            <div class="legend-title">${metadata.layer}</div>
+            <div class="legend-ramp" style="background: linear-gradient(to right, ${gradient})"></div>
+            <div class="legend-labels">
+                ${labels.map(l => `<span>${l}</span>`).join('')}
+            </div>
+        `;
+    }
+
+    function demoPanelHTML(props, pinned) {
+        const layerName = currentMetadata ? currentMetadata.layer : '';
+        const type = currentMetadata ? currentMetadata.type : 'count';
+        const formattedVal = formatValue(props.value, type);
+        return `
+            ${pinned ? '<button class="demographics-panel-close" aria-label="Close">&times;</button>' : ''}
+            <h2>${props.NAME || 'Unknown'}</h2>
+            <div class="demo-panel-value">${formattedVal}</div>
+            <p><strong>${layerName}</strong></p>
+            <p style="font-size:0.85em;color:#888;">GEOID: ${props.GEOID}</p>
+        `;
+    }
+
+    function unpinDemoPanel() {
+        pinnedGEOID = null;
+        demoPanel.classList.remove('visible', 'pinned');
+    }
+
+    function removeDemoLayers() {
+        if (map.getLayer(LAYER_ID)) map.removeLayer(LAYER_ID);
+        if (map.getLayer(OUTLINE_LAYER_ID)) map.removeLayer(OUTLINE_LAYER_ID);
+        if (map.getSource(SOURCE_ID)) map.removeSource(SOURCE_ID);
+        currentSourceLayer = null;
+    }
+
+    function addDemoLayers(geo, layerSlug, fillColor, tilePath) {
+        const sourceLayer = `${geo}_${layerSlug}`;
+        const urlPath = tilePath || layerSlug;
+        const tileUrl = `${PROXY_BASE}/demographics/tiles/${geo}/${urlPath}/{z}/{x}/{y}.pbf`;
+
+        map.addSource(SOURCE_ID, {
+            type: 'vector',
+            tiles: [tileUrl],
+            maxzoom: 16,
+        });
+
+        map.addLayer({
+            id: LAYER_ID,
+            type: 'fill',
+            source: SOURCE_ID,
+            'source-layer': sourceLayer,
+            layout: { visibility: 'visible' },
+            paint: {
+                'fill-color': fillColor,
+                'fill-opacity': 0.7
+            }
+        });
+
+        map.addLayer({
+            id: OUTLINE_LAYER_ID,
+            type: 'line',
+            source: SOURCE_ID,
+            'source-layer': sourceLayer,
+            layout: { visibility: 'visible' },
+            paint: {
+                'line-color': '#555',
+                'line-width': 0.5,
+                'line-opacity': 0.6
+            }
+        });
+
+        currentSourceLayer = sourceLayer;
+    }
+
+    // Hover handlers — registered once, check layer existence dynamically
+    map.on('mousemove', LAYER_ID, (e) => {
+        if (!e.features.length) return;
+        map.getCanvas().style.cursor = 'pointer';
+        if (!pinnedGEOID) {
+            demoPanel.innerHTML = demoPanelHTML(e.features[0].properties, false);
+            demoPanel.classList.add('visible');
+        }
+    });
+    map.on('mouseleave', LAYER_ID, () => {
+        map.getCanvas().style.cursor = '';
+        if (!pinnedGEOID) {
+            demoPanel.classList.remove('visible');
+        }
+    });
+
+    // Click → pin panel
+    map.on('click', LAYER_ID, (e) => {
+        if (!e.features.length) return;
+        const props = e.features[0].properties;
+        pinnedGEOID = props.GEOID;
+        demoPanel.innerHTML = demoPanelHTML(props, true);
+        demoPanel.querySelector('.demographics-panel-close').addEventListener('click', unpinDemoPanel);
+        demoPanel.classList.add('visible', 'pinned');
+    });
+
+    // Click elsewhere → unpin
+    map.on('click', (e) => {
+        if (!pinnedGEOID) return;
+        if (!map.getLayer(LAYER_ID)) return;
+        const features = map.queryRenderedFeatures(e.point, { layers: [LAYER_ID] });
+        if (features.length === 0) unpinDemoPanel();
+    });
+
+    async function loadLayer() {
+        const geo = geoSelect.value;
+        const layer = adHocVar ? `var/${adHocVar}` : layerSelect.value;
+        if (!layer) return;
+
+        statusEl.textContent = 'Loading...';
+        unpinDemoPanel();
+
+        try {
+            // Fetch metadata (small JSON, not the full GeoJSON)
+            const resp = await fetch(`${PROXY_BASE}/demographics/metadata/${geo}/${layer}`);
+            if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
+            const metadata = await resp.json();
+            currentMetadata = metadata;
+
+            // Build color interpolation from min/max
+            const { min, max } = metadata;
+            let fillColor;
+            if (min === max) {
+                fillColor = RAMP_COLORS[4];
+            } else {
+                const stops = RAMP_COLORS.map((color, i) => {
+                    const val = min + (max - min) * (i / (RAMP_COLORS.length - 1));
+                    return [val, color];
+                }).flat();
+                fillColor = ['interpolate', ['linear'], ['coalesce', ['get', 'value'], min], ...stops];
+            }
+
+            // For ad-hoc vars, source-layer is var-{code} but URL path is var/{code}
+            const tileSlug = adHocVar ? `var-${adHocVar.toLowerCase()}` : layer;
+            const tilePath = adHocVar ? `var/${adHocVar}` : null;
+
+            // Remove old source+layers, add new ones with the tile URL
+            removeDemoLayers();
+            addDemoLayers(geo, tileSlug, fillColor, tilePath);
+
+            buildLegend(metadata);
+            statusEl.textContent = `${metadata.layer} — ${metadata.geography}`;
+        } catch (err) {
+            console.error('Demographics load error:', err);
+            statusEl.textContent = 'Failed to load — is the proxy running?';
+        }
+    }
+
+    function hideNonDemoLayers() {
+        savedLayerVisibility = {};
+        map.getStyle().layers.forEach(layer => {
+            if (layer.id === LAYER_ID || layer.id === OUTLINE_LAYER_ID) return;
+            if (layer.source === 'openmaptiles' || layer.source === 'ne2_shaded' || !layer.source) return;
+            const vis = map.getLayoutProperty(layer.id, 'visibility');
+            savedLayerVisibility[layer.id] = vis;
+            if (vis !== 'none') {
+                map.setLayoutProperty(layer.id, 'visibility', 'none');
+            }
+        });
+    }
+
+    function restoreLayerVisibility() {
+        for (const [layerId, vis] of Object.entries(savedLayerVisibility)) {
+            map.setLayoutProperty(layerId, 'visibility', vis);
+        }
+        savedLayerVisibility = {};
+    }
+
+    // Tab switching
+    tabs.forEach(tab => {
+        tab.addEventListener('click', async () => {
+            if (tab.dataset.tab === 'demographics') {
+                demographicsActive = true;
+                sidebar.style.display = 'none';
+                hamburger.classList.add('hide-for-reports');
+                demoFilterToggle.classList.add('visible');
+                demographicsEl.classList.remove('hidden');
+
+                await fetchLayerList();
+                hideNonDemoLayers();
+
+                // Auto-load first layer if not already loaded
+                if (!layerSelect.value && layerList && layerList.length > 0) {
+                    layerSelect.value = layerList[0].slug;
+                    syncDesktopToMobile();
+                }
+                loadLayer();
+                map.resize();
+            } else {
+                if (demographicsActive) {
+                    demographicsActive = false;
+                    demographicsEl.classList.add('hidden');
+                    demoFilterToggle.classList.remove('visible', 'active');
+                    mobileDemoOverlay.classList.remove('open');
+                    unpinDemoPanel();
+                    removeDemoLayers();
+                    restoreLayerVisibility();
+                }
+
+                if (tab.dataset.tab === 'map') {
+                    sidebar.style.display = '';
+                    hamburger.classList.remove('hide-for-reports');
+                }
+
+                map.resize();
+            }
+        });
+    });
+
+    // Desktop control change handlers
+    geoSelect.addEventListener('change', () => {
+        syncDesktopToMobile();
+        loadLayer();
+    });
+    layerSelect.addEventListener('change', () => {
+        clearAdHocVar();
+        syncDesktopToMobile();
+        loadLayer();
     });
 }

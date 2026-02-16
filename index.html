@@ -82,6 +82,39 @@
         </div>
     </div>
 
+    <!-- Mobile: floating demographics filter toggle + overlay -->
+    <button class="demographics-filter-toggle" aria-label="Toggle demographics filters">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
+        </svg>
+    </button>
+    <div class="mobile-demographics-overlay">
+        <div class="demographics-controls">
+            <label>Geography
+                <select id="m-demo-geo">
+                    <option value="tracts">Census Tracts</option>
+                    <option value="block-groups">Block Groups</option>
+                    <option value="counties">Counties</option>
+                </select>
+            </label>
+            <label>Layer
+                <div class="demo-typeahead-wrap">
+                    <input type="text" id="m-demo-layer-search" placeholder="Search layers…"
+                           autocomplete="off" />
+                    <div id="m-demo-layer-results" class="demo-var-results"></div>
+                </div>
+                <select id="m-demo-layer"></select>
+            </label>
+            <label class="acs-var-search-label" style="display:none">Search ACS Variables
+                <div class="demo-typeahead-wrap">
+                    <input type="text" id="m-demo-var-search" placeholder="e.g. bicycle, poverty, rent…"
+                           autocomplete="off" />
+                    <div id="m-demo-var-results" class="demo-var-results"></div>
+                </div>
+            </label>
+        </div>
+    </div>
+
     <!-- Mobile: floating projects filter toggle + overlay -->
     <button class="projects-filter-toggle" aria-label="Toggle project filters">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -130,6 +163,35 @@
             </label>
         </div>
         <div class="reports-list"></div>
+    </div>
+    <!-- Desktop: demographics sidebar panel -->
+    <div id="demographics-viewer" class="hidden">
+        <div class="demographics-controls">
+            <label>Geography
+                <select id="demo-geo">
+                    <option value="tracts">Census Tracts</option>
+                    <option value="block-groups">Block Groups</option>
+                    <option value="counties">Counties</option>
+                </select>
+            </label>
+            <label>Layer
+                <div class="demo-typeahead-wrap">
+                    <input type="text" id="demo-layer-search" placeholder="Search layers…"
+                           autocomplete="off" />
+                    <div id="demo-layer-results" class="demo-var-results"></div>
+                </div>
+                <select id="demo-layer"></select>
+            </label>
+            <label class="acs-var-search-label" style="display:none">Search ACS Variables
+                <div class="demo-typeahead-wrap">
+                    <input type="text" id="demo-var-search" placeholder="e.g. bicycle, poverty, rent…"
+                           autocomplete="off" />
+                    <div id="demo-var-results" class="demo-var-results"></div>
+                </div>
+            </label>
+        </div>
+        <div id="demo-legend" class="demographics-legend"></div>
+        <div id="demo-status" class="demographics-status"></div>
     </div>
     <!-- Desktop: projects sidebar panel -->
     <div id="projects-viewer" class="hidden">
